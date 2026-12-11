@@ -1093,6 +1093,7 @@ def values_differ(old: object, new: float | None) -> bool:
 def update_period_sheet(
     workbook,
     daily_worksheet,
+    cached_daily_worksheet,
     price_rows: dict[date, int],
     headers: dict[str, int],
     archive: dict[str, tuple[str, Article]],
@@ -1110,7 +1111,7 @@ def update_period_sheet(
         if period_end >= today:
             continue
         movements, price_values = period_price_values(
-            daily_worksheet, price_rows, headers, period_start, period_end
+            cached_daily_worksheet, price_rows, headers, period_start, period_end
         )
         row_number = existing_rows.get(period_start)
         if row_number is not None:
@@ -1182,11 +1183,22 @@ def update_workbook(
 
     workbook = load_workbook(workbook_path, keep_links=True)
     daily_worksheet, header_row, headers = find_price_sheet(workbook)
+    cached_workbook = load_workbook(
+        workbook_path, data_only=True, read_only=True, keep_links=True
+    )
+    cached_daily_worksheet, cached_header_row, cached_headers = find_price_sheet(
+        cached_workbook
+    )
+    if cached_header_row != header_row or cached_headers != headers:
+        raise ValueError("Workbook headers differ between formulas and cached values.")
 
     price_rows: dict[date, int] = {}
-    for row_number in range(header_row + 1, daily_worksheet.max_row + 1):
+    for row_number in range(
+        cached_header_row + 1, cached_daily_worksheet.max_row + 1
+    ):
         day = excel_date(
-            daily_worksheet.cell(row_number, headers["date"]).value, workbook.epoch
+            cached_daily_worksheet.cell(row_number, headers["date"]).value,
+            cached_workbook.epoch,
         )
         if day is None:
             continue
@@ -1241,6 +1253,7 @@ def update_workbook(
     weekly_updated = update_period_sheet(
         workbook,
         daily_worksheet,
+        cached_daily_worksheet,
         price_rows,
         headers,
         archive,
@@ -1253,6 +1266,7 @@ def update_workbook(
     monthly_updated = update_period_sheet(
         workbook,
         daily_worksheet,
+        cached_daily_worksheet,
         price_rows,
         headers,
         archive,
@@ -1264,9 +1278,6 @@ def update_workbook(
     )
 
     write_last_successful_run(workbook, datetime.now(timezone.utc))
-    workbook.calculation.fullCalcOnLoad = True
-    workbook.calculation.forceFullCalc = True
-    workbook.calculation.calcMode = "auto"
     temporary_path = workbook_path.with_name(
         f"{workbook_path.stem}.tmp{workbook_path.suffix}"
     )
@@ -1276,6 +1287,8 @@ def update_workbook(
     finally:
         if temporary_path.exists():
             temporary_path.unlink()
+        cached_workbook.close()
+        workbook.close()
     return updated_rows, weekly_updated, monthly_updated
 
 
